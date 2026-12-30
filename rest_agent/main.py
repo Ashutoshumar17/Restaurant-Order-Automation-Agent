@@ -11,6 +11,7 @@ import random
 import re
 import os
 import json
+from pathlib import Path
 from typing import Annotated, Callable, TypedDict
 
 from dotenv import load_dotenv
@@ -19,7 +20,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 MENU: dict[str, int] = {
     "pizza": 5,
@@ -67,16 +68,14 @@ def extract_order(text: str) -> Order | None:
     item_pattern = r"(?:(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?([a-z]+)"
     items: Order = []
     for part in re.split(r"\s*(?:,|\band\b)\s*", lowered):
-        match = re.search(item_pattern, part)
-        if not match:
-            continue
-        token, word = match.groups()
-        dish = next((item for item in MENU if word.rstrip("s") == item), None)
-        if dish is None:
-            continue
-        quantity = quantities[token] if token in quantities else int(token) if token else 1
-        if quantity > 0:
-            items.append({"dish_name": dish, "required_quantity": quantity, "available_quantity": 0})
+        for match in re.finditer(item_pattern, part):
+            token, word = match.groups()
+            dish = next((item for item in MENU if word.rstrip("s") == item), None)
+            if dish is None:
+                continue
+            quantity = quantities[token] if token in quantities else int(token) if token else 1
+            if quantity > 0:
+                items.append({"dish_name": dish, "required_quantity": quantity, "available_quantity": 0})
     return items or None
 
 
@@ -252,15 +251,13 @@ def partial_order_decision(state: RestaurantState) -> dict:
 
 def cook(state: RestaurantState, *, random_value: Callable[[], float] = random.random) -> dict:
     remaining = state.get("cook_retry_attempts", 2)
-    if state.get("status") == "serving_failed":
-        if remaining <= 0:
-            return {
-                **_message(state, "I am sorry, but cooking retries have been exhausted."),
-                "status": "failed",
-                "cook_retry_attempts": 0,
-                "final_result": "Order failed because cooking retries were exhausted.",
-            }
-        remaining -= 1
+    if state.get("status") == "serving_failed" and remaining <= 0:
+        return {
+            **_message(state, "I am sorry, but cooking retries have been exhausted."),
+            "status": "failed",
+            "cook_retry_attempts": 0,
+            "final_result": "Order failed because cooking retries were exhausted.",
+        }
     if random_value() < 0.35:
         remaining -= 1
         if remaining > 0:
@@ -316,15 +313,14 @@ def build_graph(
     graph.add_conditional_edges(
         "serve",
         lambda s: "cook" if s.get("status") == "serving_failed"
-        and s.get("serve_retry_attempts", 0) > 0
-        and s.get("cook_retry_attempts", 0) > 0 else END,
+        and s.get("serve_retry_attempts", 0) > 0 else END,
     )
     return graph.compile()
 
 
 def initial_state(user_input: str) -> RestaurantState:
     return {
-        "messages": [],
+        "messages": [{"role": "user", "content": user_input}],
         "user_input": user_input,
         "order_retry_attempts": 3,
         "cook_retry_attempts": 2,
@@ -334,10 +330,19 @@ def initial_state(user_input: str) -> RestaurantState:
     }
 
 
+def extract_with_fallback(text: str) -> Order | None:
+    """Use Groq extraction when configured, falling back to offline parsing on error."""
+    if os.getenv("GROQ_API_KEY"):
+        try:
+            return llm_extract_order(text)
+        except Exception:
+            return extract_order(text)
+    return extract_order(text)
+
+
 def run_cli() -> None:
     print("Restaurant ordering assistant. Type 'quit' to exit.")
-    extractor = llm_extract_order if os.getenv("GROQ_API_KEY") else extract_order
-    graph = build_graph(extractor=extractor)
+    graph = build_graph(extractor=extract_with_fallback)
     text = input("You: ").strip()
     if text.lower() in {"quit", "exit"}:
         return
@@ -361,7 +366,11 @@ def run_cli() -> None:
         text = input("You: ").strip()
         if text.lower() in {"quit", "exit"}:
             return
-        state = {**state, "user_input": text}
+        state = {
+            **state,
+            "user_input": text,
+            "messages": [*messages, {"role": "user", "content": text}],
+        }
 
 
 if __name__ == "__main__":

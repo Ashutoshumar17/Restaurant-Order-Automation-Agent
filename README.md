@@ -78,6 +78,24 @@ GROQ_API_KEY=your_api_key_here
 The key is loaded through `python-dotenv` and is intentionally excluded from
 Git by `.gitignore`. The configured model is `openai/gpt-oss-120b`.
 
+## Running Tests
+
+The test suite uses Python's built-in `unittest` module (no extra test
+dependencies required). From the `rest_agent` directory:
+
+```powershell
+cd rest_agent
+python -m unittest discover -s tests -v
+```
+
+What the tests cover (`rest_agent/tests/test_workflow.py`):
+
+- Natural-language order parsing (`"I want 2 pizzas and 1 coffee"`) and unrelated input rejection
+- Happy-path confirmed orders
+- Partial-availability confirmation (`yes` to accept, `no` to place a new order)
+- Retry limits for unrelated inputs and unavailable items (3 attempts)
+- Deterministic simulation of cooking and serving failures, including `serve` → `cook` recovery and retry exhaustion
+
 ## Project Structure
 
 ```text
@@ -87,7 +105,8 @@ Git by `.gitignore`. The configured model is `openai/gpt-oss-120b`.
 └── rest_agent/
     ├── main.py            # Graph, order logic, and CLI
     ├── pyproject.toml     # Package metadata and dependencies
-    └── README.md          # Package-level notes
+    └── tests/
+        └── test_workflow.py # Unit tests for workflow and edge cases
 ```
 
 ## Technical Notes
